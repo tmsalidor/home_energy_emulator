@@ -63,6 +63,12 @@ class EchonetSettings(BaseModel):
     fuel_cell_rated_power_w: float = 700.0
     # Distribution Board Metering (0x0287)
     distribution_board_id: str = "FE00000000000000000000000000000900"
+    # Floor Heater (0x027B)。1 エリア = 1 instance、どのエリアも同じ 0x83 を返す
+    floor_heater_id: str = "FE00000000000000000000000000000A00"
+    floor_heater_areas: int = 2          # エリア数 1〜6
+    floor_heater_variant: str = "rinnai" # rinnai / no_d1 / celsius (floor_heater_consts.py)
+    floor_heater_max_level: int = 9      # E1 の上限。rinnai は D1 で返す、no_d1 は丸めに使う
+    floor_heater_area_power_w: float = 400.0  # 運転中の 1 エリアの消費電力 (W)
 
 class SimulationSettings(BaseModel):
     update_interval_sec: float = 1.0

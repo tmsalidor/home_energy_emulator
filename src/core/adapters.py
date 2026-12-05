@@ -2,7 +2,11 @@ import struct
 from typing import Optional
 from src.config.settings import settings
 from .echonet import EchonetObjectInterface
-from .models import Solar, Battery, SmartMeter, ElectricWaterHeater, V2H, AirConditioner, InstantWaterHeater, FuelCell, DistributionBoard
+from .models import Solar, Battery, SmartMeter, ElectricWaterHeater, V2H, AirConditioner, InstantWaterHeater, FuelCell, DistributionBoard, FloorHeater, FloorHeaterArea
+from src.core.floor_heater_consts import (
+    FLOOR_HEATER_STATIC_PROPS, FLOOR_HEATER_VARIANTS, FLOOR_HEATER_VARIANT_GET_EPCS, FLOOR_HEATER_VARIANT_SET_EPCS,
+    FLOOR_HEATER_LEVEL_OFFSET, FLOOR_HEATER_LEVEL_MIN, FLOOR_HEATER_LEVEL_MAX, FLOOR_HEATER_CELSIUS_MAX, FLOOR_HEATER_AUTO,
+)
 from src.core.smart_meter_consts import SMART_METER_STATIC_PROPS
 from src.core.solar_consts import SOLAR_STATIC_PROPS
 from src.core.battery_consts import BATTERY_STATIC_PROPS
@@ -750,6 +754,101 @@ class AirConditionerAdapter(BaseAdapter):
                 return True
         return super().set_property(epc, data)
 
+def floor_heater_variant() -> str:
+    """設定の床暖房の型。知らない値なら rinnai"""
+    v = settings.echonet.floor_heater_variant
+    return v if v in FLOOR_HEATER_VARIANTS else "rinnai"
+
+
+def floor_heater_max_level() -> int:
+    """温度設定2 (E1) の上限レベル (1〜15)"""
+    return max(FLOOR_HEATER_LEVEL_MIN, min(FLOOR_HEATER_LEVEL_MAX, int(settings.echonet.floor_heater_max_level)))
+
+
+class FloorHeaterAreaAdapter(BaseAdapter):
+    """床暖房 (0x027B) の 1 エリアのアダプター。
+
+    型 (settings.echonet.floor_heater_variant) で持つプロパティが変わる:
+      rinnai : 0xD1 (リンナイ形式 0x31〜0x3F), 0xE1, 0xE2
+      no_d1  : 0xE1, 0xE2。上限を超える E1 は上限に丸める
+      celsius: 0xE0, 0xE2
+    """
+
+    _COMMON_GET_EPCS = [0x80, 0x81, 0x82, 0x83, 0x88, 0x8A, 0x9D, 0x9E, 0x9F]
+
+    def __init__(self, area: FloorHeaterArea):
+        super().__init__(settings.echonet.floor_heater_id)
+        self.area = area
+
+    def _get_supported_epcs(self) -> list[int]:
+        return sorted(set(self._COMMON_GET_EPCS + FLOOR_HEATER_VARIANT_GET_EPCS[floor_heater_variant()]))
+
+    def _get_settable_epcs(self) -> list[int]:
+        return [0x80] + FLOOR_HEATER_VARIANT_SET_EPCS[floor_heater_variant()]
+
+    def get_property(self, epc: int) -> Optional[bytes]:
+        a = self.area
+
+        # Settings 優先プロパティ (0x8A: Maker Code, 0x83: Identification Number)
+        if epc in (0x8A, 0x83):
+            return super().get_property(epc)
+
+        # プロパティマップ (型で変わるので、仕様どおりの記述形式で作る)
+        if epc == 0x9D:
+            return _encode_property_map([0x80])
+        elif epc == 0x9E:
+            return _encode_property_map(self._get_settable_epcs())
+        elif epc == 0x9F:
+            return _encode_property_map(self._get_supported_epcs())
+
+        # 型に無いプロパティは返さない (SNA)
+        if epc not in self._get_supported_epcs():
+            return None
+
+        if epc == 0x80:  # 動作状態
+            return b'\x30' if a.is_running else b'\x31'
+        elif epc == 0xD1:  # 温度設定2設定可能最大レベル (リンナイ形式 0x31〜0x3F)
+            return bytes([FLOOR_HEATER_LEVEL_OFFSET + floor_heater_max_level()])
+        elif epc == 0xE0:  # 温度設定1 [°C]
+            return bytes([a.e0_temperature])
+        elif epc == 0xE1:  # 温度設定2 (レベル)
+            return bytes([a.e1_level])
+        elif epc == 0xE2:  # 室内温度計測値 [°C] (signed)
+            return struct.pack(">b", max(-127, min(125, a.room_temperature)))
+
+        if epc in FLOOR_HEATER_STATIC_PROPS:
+            return FLOOR_HEATER_STATIC_PROPS[epc]
+
+        return super().get_property(epc)
+
+    def set_property(self, epc: int, data: bytes) -> bool:
+        a = self.area
+        if epc not in self._get_settable_epcs() or len(data) != 1:
+            return False
+        v = data[0]
+        if epc == 0x80:  # 動作状態
+            if v == 0x30:
+                a.is_running = True
+                return True
+            if v == 0x31:
+                a.is_running = False
+                return True
+        elif epc == 0xE1:  # 温度設定2 (レベル)
+            if v == FLOOR_HEATER_AUTO:
+                a.e1_level = v
+                return True
+            level = v - FLOOR_HEATER_LEVEL_OFFSET
+            if FLOOR_HEATER_LEVEL_MIN <= level <= FLOOR_HEATER_LEVEL_MAX:
+                # 上限を超える値は上限に丸める (コロナの実機は 10 を送ると 9 になる)
+                a.e1_level = FLOOR_HEATER_LEVEL_OFFSET + min(level, floor_heater_max_level())
+                return True
+        elif epc == 0xE0:  # 温度設定1 [°C]
+            if v == FLOOR_HEATER_AUTO or 0 <= v <= FLOOR_HEATER_CELSIUS_MAX:
+                a.e0_temperature = v
+                return True
+        return False
+
+
 class FuelCellAdapter(BaseAdapter):
     def __init__(self, device: FuelCell, instant_wh: InstantWaterHeater = None):
         super().__init__(settings.echonet.fuel_cell_id)
@@ -809,18 +908,21 @@ class DistributionBoardAdapter(BaseAdapter):
     CH1: エコキュート (電気温水器)
     CH2: エアコン
     CH3: その他負荷 (シナリオの load_w)
-    CH4-CH8: 未使用 (ゼロ)
+    CH4: 床暖房 (全エリアの合計)
+    CH5-CH8: 未使用 (ゼロ)
     """
 
     def __init__(self, device: DistributionBoard,
                  smart_meter: SmartMeter = None,
                  water_heater: ElectricWaterHeater = None,
-                 air_conditioner: AirConditioner = None):
+                 air_conditioner: AirConditioner = None,
+                 floor_heater: FloorHeater = None):
         super().__init__(settings.echonet.distribution_board_id)
         self.device = device
         self.smart_meter = smart_meter
         self.water_heater = water_heater
         self.air_conditioner = air_conditioner
+        self.floor_heater = floor_heater
 
     def _get_supported_epcs(self) -> list[int]:
         base = super()._get_supported_epcs()
@@ -851,6 +953,18 @@ class DistributionBoardAdapter(BaseAdapter):
         """エアコンの瞬時消費電力 (W)"""
         if self.air_conditioner:
             return int(self.air_conditioner.instant_power_w)
+        return 0
+
+    def _get_fh_cumulative_unit(self) -> int:
+        """床暖房の積算消費電力量を 0.01kWh 単位に変換 (Wh -> 0.01kWh = ÷10)"""
+        if self.floor_heater:
+            return int(self.floor_heater.cumulative_power_wh / 10.0)
+        return 0
+
+    def _get_fh_instant_power(self) -> int:
+        """床暖房の瞬時消費電力 (W)"""
+        if self.floor_heater:
+            return int(self.floor_heater.instant_power_w)
         return 0
 
     def _get_load_cumulative_unit(self) -> int:
@@ -920,7 +1034,8 @@ class DistributionBoardAdapter(BaseAdapter):
                 self._get_wh_cumulative_unit(),    # ch1: エコキュート
                 self._get_ac_cumulative_unit(),    # ch2: エアコン
                 self._get_load_cumulative_unit(),  # ch3: その他負荷
-                0, 0, 0, 0, 0,                     # ch4-8: 未使用
+                self._get_fh_cumulative_unit(),    # ch4: 床暖房
+                0, 0, 0, 0,                        # ch5-8: 未使用
             ]
             for v in ch_values:
                 data.extend(struct.pack('>L', min(max(0, v), 0xFFFFFFFF)))
@@ -932,7 +1047,8 @@ class DistributionBoardAdapter(BaseAdapter):
                 self._get_wh_instant_power(),    # ch1: エコキュート
                 self._get_ac_instant_power(),    # ch2: エアコン
                 self._get_load_instant_power(),  # ch3: その他負荷
-                0, 0, 0, 0, 0,                   # ch4-8: 未使用
+                self._get_fh_instant_power(),    # ch4: 床暖房
+                0, 0, 0, 0,                      # ch5-8: 未使用
             ]
             for v in ch_values:
                 data.extend(struct.pack('>i', v))
@@ -953,7 +1069,11 @@ class DistributionBoardAdapter(BaseAdapter):
             val = self._get_load_cumulative_unit()
             return struct.pack('>LL', min(val, 0xFFFFFFFF), 0)
 
-        # ch4-ch8 (0xD3-0xD7): 静的テーブルの全ゼロ値がそのまま返る
+        elif epc == 0xD3:  # ch4: 床暖房
+            val = self._get_fh_cumulative_unit()
+            return struct.pack('>LL', min(val, 0xFFFFFFFF), 0)
+
+        # ch5-ch8 (0xD4-0xD7): 静的テーブルの全ゼロ値がそのまま返る
 
         # --- 静的プロパティ ---
         if epc in DISTRIBUTION_BOARD_STATIC_PROPS:

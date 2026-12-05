@@ -291,6 +291,19 @@ CLASS_EPCS = {
         0xEF: "Day for Which the Historical Data of Measured Cumulative Amount of Electric Energy is to be Retrieved 3",
     },
 
+    # Floor Heater (0x027B)
+    (0x02, 0x7B): {
+        0xD1: "Maximum settable level of temperature setting 2",
+        0xE0: "Temperature setting 1",
+        0xE1: "Temperature setting 2 (level)",
+        0xE2: "Measured room temperature",
+        0xE3: "Measured floor temperature",
+        0xE4: "Zone change setting",
+        0xE5: "Special operation setting",
+        0xE9: "Rated power consumption",
+        0xEA: "Power consumption measurement method",
+    },
+
     # Fuel Cell (0x027C)
     (0x02, 0x7C): {
         0x80: "Operation status",
@@ -429,6 +442,7 @@ CLASS_NAMES = {
     (0x02, 0x6B): "Water Heater",
     (0x02, 0x72): "Instantaneous Water Heater",
     (0x02, 0x79): "Solar Power Generation",
+    (0x02, 0x7B): "Floor Heater",
     (0x02, 0x7C): "Fuel Cell",
     (0x02, 0x7D): "Storage Battery",
     (0x02, 0x7E): "EV Charger/Discharger",

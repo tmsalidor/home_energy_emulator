@@ -1,6 +1,7 @@
 import time
 import logging
-from .models import SmartMeter, Solar, Battery, DeviceType, ElectricWaterHeater, V2H, AirConditioner, InstantWaterHeater, FuelCell, DistributionBoard
+from .models import SmartMeter, Solar, Battery, DeviceType, ElectricWaterHeater, V2H, AirConditioner, InstantWaterHeater, FuelCell, DistributionBoard, FloorHeater
+from .floor_heater_consts import FLOOR_HEATER_AREAS_MAX
 from src.services.weather_service import weather_service
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,8 @@ class SimulationEngine:
         self.air_conditioner = AirConditioner(device_id="ac_01")
         self.fuel_cell = FuelCell(device_id="fc_01")
         self.distribution_board = DistributionBoard(device_id="db_01")
+        self.floor_heater = FloorHeater()
+        self.floor_heater.resize(self.floor_heater_area_count())
 
         # Simulation State
         self.current_load_w: float = 500.0  # Base household load
@@ -236,6 +239,9 @@ class SimulationEngine:
         # 1.9 Update Air Conditioner State
         self._update_aircon(dt)
 
+        # 1.95 Update Floor Heater State
+        self._update_floor_heater(dt)
+
         # 2. Update Grid Power (Power Balance Formula)
         # Formula: P_grid = (P_load + P_charge) - (P_solar + P_discharge)
 
@@ -256,6 +262,9 @@ class SimulationEngine:
 
         # Air Conditioner Load
         p_ac = self.air_conditioner.instant_power_w
+
+        # Floor Heater Load (全エリアの合計)。燃料電池・主幹の計算ではエアコンと同じ「その他の家電」に含める
+        p_ac += self.floor_heater.instant_power_w
 
         # 2.0 Update Fuel Cell (depends on current load balance)
         self._update_fuel_cell(dt, p_load, p_charge, p_wh, p_v2h_charge, p_ac,
@@ -406,7 +415,7 @@ class SimulationEngine:
             p_bat_discharge = bat.instant_discharge_power if bat.is_discharging else 0.0
             p_bat_charge    = bat.instant_charge_power    if bat.is_charging    else 0.0
             p_wh            = wh.heating_power_w          if wh.is_heating       else 0.0
-            p_ac            = ac.instant_power_w
+            p_ac            = ac.instant_power_w + self.floor_heater.instant_power_w  # エアコン + 床暖房
 
             # V2Hがない場合のネット販電電力（正=買電）
             net_grid = (self.current_load_w + p_bat_charge + p_wh + p_ac) - (p_solar + p_bat_discharge)
@@ -449,6 +458,21 @@ class SimulationEngine:
         p = self._get_aircon_power()
         ac.instant_power_w = p
         ac.cumulative_power_wh += p * (dt / 3600.0)
+
+    @staticmethod
+    def floor_heater_area_count() -> int:
+        """設定の床暖房のエリア数 (1〜6)"""
+        return max(1, min(FLOOR_HEATER_AREAS_MAX, int(settings.echonet.floor_heater_areas)))
+
+    def _update_floor_heater(self, dt: float):
+        """床暖房の各エリアの消費電力を更新し積算する (運転中のエリアだけ 1 エリアの W を使う)。
+        床暖房を公開していないとき (無効、または燃料電池と同時) は電力を 0 にする"""
+        devs = settings.echonet.wifi_devices
+        enabled = 'floor_heater' in devs and 'fuel_cell' not in devs
+        p_area = float(settings.echonet.floor_heater_area_power_w) if enabled else 0.0
+        for area in self.floor_heater.areas:
+            area.instant_power_w = p_area if area.is_running else 0.0
+            area.cumulative_power_wh += area.instant_power_w * (dt / 3600.0)
 
     def _update_fuel_cell(self, dt: float,
                           p_load: float, p_charge: float, p_wh: float,
