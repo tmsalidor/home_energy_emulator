@@ -289,6 +289,30 @@ def render():
                                                ).classes('flex-grow')
                         ui.label().bind_text_from(sl_ac_power, 'value', backward=lambda v: f"{int(v)} W").classes('w-20 text-right')
 
+                    # 台ごとの運転・運転モード・温度 (Remo から Set した値もここに出る)
+                    ac_rows = []  # (switch, mode select, temp slider, ac)
+                    ac_mode_options = {0x41: 'Auto', 0x42: 'Cool', 0x43: 'Heat', 0x44: 'Dehum', 0x45: 'Fan', 0x40: 'Other'}
+                    for i, unit in enumerate(engine.air_conditioners):
+                        with ui.row().classes('w-full items-center no-wrap'):
+                            def update_ac_running(e, unit=unit):
+                                if is_updating_ui: return
+                                unit.is_running = bool(e.value)
+                            sw = ui.switch(f'0x0130{i + 1:02X}', value=unit.is_running, on_change=update_ac_running)
+
+                            def update_ac_mode(e, unit=unit):
+                                if is_updating_ui or e.value is None: return
+                                unit.operation_mode = int(e.value)
+                            sel = ui.select(ac_mode_options, value=unit.operation_mode if unit.operation_mode in ac_mode_options else None,
+                                            on_change=update_ac_mode).classes('w-24 shrink-0').props('dense')
+
+                            def update_ac_temp(e, unit=unit):
+                                if is_updating_ui: return
+                                unit.temperature_setting = int(e.value)
+                            sl = ui.slider(min=0, max=50, step=1, value=min(50, unit.temperature_setting),
+                                           on_change=update_ac_temp).classes('flex-grow')
+                            ui.label().bind_text_from(sl, 'value', backward=lambda v: f"{int(v)} °C").classes('w-12 text-right')
+                            ac_rows.append((sw, sel, sl, unit))
+
                 # 7. Instantaneous Water Heater Control
                 with ui.card().classes('w-96 p-4'):
                     ui.label('Inst. Water Heater').classes('text-lg font-bold mb-2')
@@ -450,12 +474,23 @@ def render():
             lbl_v2h.set_text(f"V2H: {v2h_soc_pct:.1f}% ({v2h_conn}, {v2h_mode})")
 
             # Air Conditioner
-            ac = engine.air_conditioner
-            ac_mode_names = {0x40: 'Other', 0x41: 'Auto', 0x42: 'Cool', 0x43: 'Heat', 0x44: 'Dehum', 0x45: 'Fan'}
-            ac_state = 'ON' if ac.is_running else 'OFF'
-            ac_mode = ac_mode_names.get(ac.operation_mode, f'0x{ac.operation_mode:02X}')
-            lbl_ac.set_text(f"AC: {ac.instant_power_w:.0f}W ({ac_state}, {ac_mode})")
+            acs = engine.air_conditioners
+            if len(acs) == 1:
+                ac = acs[0]
+                ac_mode_names = {0x40: 'Other', 0x41: 'Auto', 0x42: 'Cool', 0x43: 'Heat', 0x44: 'Dehum', 0x45: 'Fan'}
+                ac_state = 'ON' if ac.is_running else 'OFF'
+                ac_mode = ac_mode_names.get(ac.operation_mode, f'0x{ac.operation_mode:02X}')
+                lbl_ac.set_text(f"AC: {ac.instant_power_w:.0f}W ({ac_state}, {ac_mode})")
+            else:
+                ac_on = sum(1 for ac in acs if ac.is_running)
+                lbl_ac.set_text(f"AC: {engine.aircon_instant_power_w:.0f}W ({ac_on}/{len(acs)} units ON)")
             sl_ac_power.value = settings.echonet.ac_power_w
+            for sw, sel, sl, unit in ac_rows:
+                sw.value = unit.is_running
+                if unit.operation_mode in ac_mode_options:
+                    sel.value = unit.operation_mode
+                if 0 <= unit.temperature_setting <= 50:
+                    sl.value = unit.temperature_setting
 
             # Instantaneous Water Heater
             iwh = engine.instant_water_heater

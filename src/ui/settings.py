@@ -2,6 +2,7 @@ from nicegui import ui
 from src.config.settings import settings
 from src.core.wisun_dongle import DONGLE_CHOICES
 from src.core.floor_heater_consts import FLOOR_HEATER_VARIANTS, FLOOR_HEATER_AREAS_MAX, FLOOR_HEATER_LEVEL_MAX
+from src.core.aircon_consts import AIRCON_COUNT_MAX
 import os
 
 def render():
@@ -159,9 +160,12 @@ def render():
 
                 # Air Conditioner
                 with ui.card().classes('w-full p-4'):
-                    ui.label('Air Conditioner (0x013001)').classes('text-lg font-bold mb-2')
-                    ac_id_input = ui.input('Identification Number (0x83)', value=settings.echonet.ac_id,
+                    ui.label('Air Conditioner (0x013001〜)').classes('text-lg font-bold mb-2')
+                    ac_id_input = ui.input('Identification Number (0x83, 2 台目以降は末尾 +1, +2, ...)',
+                                           value=settings.echonet.ac_id,
                                            placeholder='17 bytes hex').classes('w-full')
+                    ac_count_input = ui.number(f'Number of units (1-{AIRCON_COUNT_MAX})', value=settings.echonet.ac_count,
+                                               min=1, max=AIRCON_COUNT_MAX, step=1).classes('w-full')
                     ac_power_input = ui.number('Power Auto/Cool/Heat/Dehum (0x84) [W]',
                                                value=settings.echonet.ac_power_w,
                                                step=10).classes('w-full')
@@ -244,6 +248,7 @@ def render():
             settings.echonet.v2h_discharge_power_w = float(v2h_discharge_input.value or 0)
             settings.echonet.ac_id = ac_id_input.value
             settings.echonet.ac_power_w = float(ac_power_input.value or 0)
+            settings.echonet.ac_count = max(1, min(AIRCON_COUNT_MAX, int(ac_count_input.value or 1)))
             settings.echonet.instant_water_heater_id = iwh_id_input.value
             settings.echonet.fuel_cell_id = fc_id_input.value
             settings.echonet.fuel_cell_rated_power_w = float(fc_power_input.value or 0)

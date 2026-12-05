@@ -56,6 +56,8 @@ class EchonetSettings(BaseModel):
     # Air Conditioner (0x0130)
     ac_id: str = "FE00000000000000000000000000000600"
     ac_power_w: float = 500.0  # 自動/冷房/暖房/除湿 共通消費電力 (W)
+    # 台数 1〜4 (0x013001〜0x013004)。1 台目は ac_id、2 台目以降は ac_id の末尾を 1 ずつ足した値を 0x83 に返す
+    ac_count: int = 1
     # Instantaneous Water Heater (0x0272)
     instant_water_heater_id: str = "FE00000000000000000000000000000700"
     # Fuel Cell (0x027C)
