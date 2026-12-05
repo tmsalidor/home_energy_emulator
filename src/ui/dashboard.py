@@ -3,6 +3,8 @@ from src.core.engine import engine
 from src.core.version import get_git_info
 from src.config.settings import settings
 from src.services.weather_service import weather_service
+from src.core.adapters import floor_heater_variant, floor_heater_max_level
+from src.core.floor_heater_consts import FLOOR_HEATER_LEVEL_OFFSET, FLOOR_HEATER_AUTO, FLOOR_HEATER_CELSIUS_MAX
 
 def render():
     is_updating_ui = False
@@ -24,6 +26,7 @@ def render():
                 lbl_ac = ui.label().classes('text-lg')
                 lbl_iwh = ui.label().classes('text-lg')
                 lbl_fuel_cell = ui.label().classes('text-lg')
+                lbl_fh = ui.label().classes('text-lg')
 
                 # Application Version
                 ui.separator().classes('my-2')
@@ -339,6 +342,44 @@ def render():
                                                 on_change=update_fc_power).classes('flex-grow')
                         ui.label().bind_text_from(sl_fc_power, 'value', backward=lambda v: f"{int(v)} W").classes('w-20 text-right')
 
+                # 9. Floor Heater Control (エリアごとの運転と温度。Remo から Set した値もここに出る)
+                fh_rows = []  # (switch, slider, area)
+                with ui.card().classes('w-96 p-4'):
+                    fh_variant = floor_heater_variant()
+                    fh_celsius = fh_variant == 'celsius'
+                    ui.label(f'Floor Heater ({fh_variant})').classes('text-lg font-bold mb-2')
+
+                    with ui.row().classes('w-full items-center mb-2'):
+                        ui.label('Power per area:').classes('whitespace-nowrap font-bold')
+                        sl_fh_power = ui.slider(min=0, max=2000, step=10, value=settings.echonet.floor_heater_area_power_w,
+                                                on_change=lambda e: setattr(settings.echonet, 'floor_heater_area_power_w', float(e.value))
+                                               ).classes('flex-grow')
+                        ui.label().bind_text_from(sl_fh_power, 'value', backward=lambda v: f"{int(v)} W").classes('w-20 text-right')
+
+                    for i, area in enumerate(engine.floor_heater.areas):
+                        with ui.row().classes('w-full items-center'):
+                            def update_fh_running(e, area=area):
+                                if is_updating_ui: return
+                                area.is_running = bool(e.value)
+                            sw = ui.switch(f'0x027B{i + 1:02X}', value=area.is_running, on_change=update_fh_running)
+
+                            def update_fh_temp(e, area=area):
+                                if is_updating_ui: return
+                                if fh_celsius:
+                                    area.e0_temperature = int(e.value)
+                                else:
+                                    area.e1_level = FLOOR_HEATER_LEVEL_OFFSET + int(e.value)
+                            if fh_celsius:
+                                sl = ui.slider(min=0, max=FLOOR_HEATER_CELSIUS_MAX, step=1, value=area.e0_temperature,
+                                               on_change=update_fh_temp).classes('flex-grow')
+                                ui.label().bind_text_from(sl, 'value', backward=lambda v: f"{int(v)} °C").classes('w-20 text-right')
+                            else:
+                                sl = ui.slider(min=1, max=floor_heater_max_level(), step=1,
+                                               value=max(1, min(floor_heater_max_level(), area.e1_level - FLOOR_HEATER_LEVEL_OFFSET)),
+                                               on_change=update_fh_temp).classes('flex-grow')
+                                ui.label().bind_text_from(sl, 'value', backward=lambda v: f"Lv {int(v)}").classes('w-20 text-right')
+                            fh_rows.append((sw, sl, area))
+
 
     def update_ui():
         nonlocal is_updating_ui
@@ -437,6 +478,19 @@ def render():
             fc_interconnect = {0x00: 'Grid(Rev.OK)', 0x01: 'Grid(Rev.NG)', 0x02: 'Independent'}.get(fc.system_interconnection_status, f'0x{fc.system_interconnection_status:02X}')
             lbl_fuel_cell.set_text(f"Fuel Cell: {fc.instant_generation_power:.0f}W ({fc_setting}, {fc_interconnect})")
             sl_fc_power.value = fc.instant_generation_power
+
+            # Floor Heater
+            fh = engine.floor_heater
+            fh_on = sum(1 for a in fh.areas if a.is_running)
+            lbl_fh.set_text(f"Floor Heater: {fh.instant_power_w:.0f}W ({fh_on}/{len(fh.areas)} areas ON)")
+            sl_fh_power.value = settings.echonet.floor_heater_area_power_w
+            for sw, sl, area in fh_rows:
+                sw.value = area.is_running
+                if fh_celsius:
+                    if area.e0_temperature != FLOOR_HEATER_AUTO:
+                        sl.value = area.e0_temperature
+                elif area.e1_level != FLOOR_HEATER_AUTO:
+                    sl.value = area.e1_level - FLOOR_HEATER_LEVEL_OFFSET
         finally:
             is_updating_ui = False
 

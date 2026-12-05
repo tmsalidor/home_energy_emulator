@@ -1,6 +1,7 @@
 from nicegui import ui
 from src.config.settings import settings
 from src.core.wisun_dongle import DONGLE_CHOICES
+from src.core.floor_heater_consts import FLOOR_HEATER_VARIANTS, FLOOR_HEATER_AREAS_MAX, FLOOR_HEATER_LEVEL_MAX
 import os
 
 def render():
@@ -48,6 +49,7 @@ def render():
                 chk_ac = ui.checkbox('Air Conditioner (0x0130)', value='air_conditioner' in wifi_devs).classes('w-full')
                 chk_db = ui.checkbox('Distribution Board (0x0287)', value='distribution_board' in wifi_devs).classes('w-full')
                 chk_iwh = ui.checkbox('Inst. Water Heater (0x0272)', value='instant_water_heater' in wifi_devs).classes('w-full')
+                chk_fh = ui.checkbox('Floor Heater (0x027B)', value='floor_heater' in wifi_devs).classes('w-full')
 
                 def on_fuel_cell_change(e):
                     if e.value:
@@ -59,6 +61,7 @@ def render():
                         chk_ac.set_value(False)
                         chk_iwh.set_value(True)
                         chk_db.set_value(False)
+                        chk_fh.set_value(False)
 
                 chk_fc = ui.checkbox('Fuel Cell (0x027C)', value='fuel_cell' in wifi_devs,
                                      on_change=on_fuel_cell_change).classes('w-full')
@@ -184,6 +187,26 @@ def render():
                                                value=settings.echonet.fuel_cell_rated_power_w,
                                                step=10).classes('w-full')
 
+                # Floor Heater
+                with ui.card().classes('w-full p-4'):
+                    ui.label('Floor Heater (0x027B01〜)').classes('text-lg font-bold mb-2')
+                    ui.label('※ Fuel Cell と同時には公開しない (エネファームのノード扱いになり検出されないため)').classes('text-xs text-orange-500')
+                    fh_id_input = ui.input('Identification Number (0x83, 全エリア共通)', value=settings.echonet.floor_heater_id,
+                                           placeholder='17 bytes hex').classes('w-full')
+                    fh_areas_input = ui.number('Number of areas (1-6)', value=settings.echonet.floor_heater_areas,
+                                               min=1, max=FLOOR_HEATER_AREAS_MAX, step=1).classes('w-full')
+                    fh_variant_select = ui.select({
+                        'rinnai': 'rinnai: E1 (レベル) + D1 (0x31〜) + E2',
+                        'no_d1': 'no_d1: E1 + E2、D1 なし・上限に丸める',
+                        'celsius': 'celsius: E0 (°C) + E2',
+                    }, label='Variant', value=settings.echonet.floor_heater_variant
+                       if settings.echonet.floor_heater_variant in FLOOR_HEATER_VARIANTS else 'rinnai').classes('w-full')
+                    fh_max_input = ui.number('Max level of E1 (1-15, rinnai: D1 / no_d1: 丸める上限)',
+                                             value=settings.echonet.floor_heater_max_level,
+                                             min=1, max=FLOOR_HEATER_LEVEL_MAX, step=1).classes('w-full')
+                    fh_power_input = ui.number('Power per running area [W]', value=settings.echonet.floor_heater_area_power_w,
+                                               step=10).classes('w-full')
+
         def save_settings():
             settings.communication.b_route_id = id_input.value
             settings.communication.b_route_password = pwd_input.value
@@ -200,6 +223,7 @@ def render():
             if chk_db.value: new_wifi_devs.append('distribution_board')
             if chk_iwh.value: new_wifi_devs.append('instant_water_heater')
             if chk_fc.value: new_wifi_devs.append('fuel_cell')
+            if chk_fh.value: new_wifi_devs.append('floor_heater')
             settings.echonet.wifi_devices = new_wifi_devs
 
             settings.echonet.maker_code = maker_input.value
@@ -224,6 +248,11 @@ def render():
             settings.echonet.fuel_cell_id = fc_id_input.value
             settings.echonet.fuel_cell_rated_power_w = float(fc_power_input.value or 0)
             settings.echonet.distribution_board_id = db_id_input.value
+            settings.echonet.floor_heater_id = fh_id_input.value
+            settings.echonet.floor_heater_areas = max(1, min(FLOOR_HEATER_AREAS_MAX, int(fh_areas_input.value or 2)))
+            settings.echonet.floor_heater_variant = fh_variant_select.value or 'rinnai'
+            settings.echonet.floor_heater_max_level = max(1, min(FLOOR_HEATER_LEVEL_MAX, int(fh_max_input.value or 9)))
+            settings.echonet.floor_heater_area_power_w = float(fh_power_input.value or 0)
             
             settings.simulation.latitude = float(lat_input.value or settings.simulation.latitude)
             settings.simulation.longitude = float(lon_input.value or settings.simulation.longitude)

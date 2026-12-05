@@ -12,6 +12,7 @@ class DeviceType(str, Enum):
     AIR_CONDITIONER = "air_conditioner"
     FUEL_CELL = "fuel_cell"
     DISTRIBUTION_BOARD = "distribution_board"
+    FLOOR_HEATER = "floor_heater"
 
 class BaseDevice(BaseModel):
     device_id: str
@@ -220,3 +221,42 @@ class DistributionBoard(BaseDevice):
     # フェーズ2: チャンネル別の動的データフィールドを追加予定
     cumulative_load_wh: float = 0.0   # 分電盤メータリング CH3 用 (シナリオの load_w)
     instant_load_w: float = 0.0       # 分電盤メータリング CH3 用 (瞬時値)
+
+
+class FloorHeaterArea(BaseDevice):
+    """床暖房の 1 エリア (0x027B の 1 instance)"""
+    device_type: Literal[DeviceType.FLOOR_HEATER] = DeviceType.FLOOR_HEATER
+    is_running: bool = False
+
+    # 温度設定1 (0xE0) [°C] (0〜50, 0x41: 自動)
+    e0_temperature: int = 40
+
+    # 温度設定2 (0xE1) (0x31〜0x3F: レベル 1〜15, 0x41: 自動)
+    e1_level: int = 0x35  # レベル 5
+
+    # 室内温度計測値 (0xE2) [°C]
+    room_temperature: int = 20
+
+    # 消費電力 - エンジンで計算 (分電盤 CH4 に出す)
+    instant_power_w: float = 0.0
+    cumulative_power_wh: float = 0.0
+
+
+class FloorHeater(BaseModel):
+    """床暖房のノード。エリアを 0x027B01 から順に持つ"""
+    areas: list[FloorHeaterArea] = Field(default_factory=list)
+
+    @property
+    def instant_power_w(self) -> float:
+        return sum(a.instant_power_w for a in self.areas)
+
+    @property
+    def cumulative_power_wh(self) -> float:
+        return sum(a.cumulative_power_wh for a in self.areas)
+
+    def resize(self, count: int):
+        """エリア数を count にそろえる (増やすときは停止状態のエリアを足す)"""
+        count = max(0, count)
+        del self.areas[count:]
+        while len(self.areas) < count:
+            self.areas.append(FloorHeaterArea(device_id=f"fh_{len(self.areas) + 1:02d}"))

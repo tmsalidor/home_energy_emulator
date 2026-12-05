@@ -4,7 +4,7 @@ import socket
 import struct
 from src.config.settings import settings
 from src.core.echonet import wifi_echonet_ctrl, wisun_echonet_ctrl
-from src.core.adapters import SolarAdapter, BatteryAdapter, NodeProfileAdapter, SmartMeterAdapter, ElectricWaterHeaterAdapter, V2HAdapter, AirConditionerAdapter, InstantWaterHeaterAdapter, FuelCellAdapter, DistributionBoardAdapter
+from src.core.adapters import SolarAdapter, BatteryAdapter, NodeProfileAdapter, SmartMeterAdapter, ElectricWaterHeaterAdapter, V2HAdapter, AirConditionerAdapter, InstantWaterHeaterAdapter, FuelCellAdapter, DistributionBoardAdapter, FloorHeaterAreaAdapter
 from src.core.wisun import wisun_manager
 from src.core.engine import engine
 
@@ -31,6 +31,14 @@ async def start_echonet_service():
     
     # Always check settings for enabled devices
     enabled_devs = settings.echonet.wifi_devices
+
+    # 床暖房: 燃料電池と瞬間式給湯器が同じノードにあると、Nature はエネファームのノードとして扱い、
+    # 床暖房をグループに入れない。燃料電池と同時には公開しない
+    floor_heater_enabled = 'floor_heater' in enabled_devs
+    if floor_heater_enabled and 'fuel_cell' in enabled_devs:
+        logger.warning("Floor Heater is not registered because Fuel Cell is enabled (the node would be treated as ENE-FARM)")
+        floor_heater_enabled = False
+    floor_heater_instances = [(0x02, 0x7B, i + 1) for i in range(len(engine.floor_heater.areas))] if floor_heater_enabled else []
     
     if 'smart_meter' in enabled_devs:
         wifi_instances.append((0x02, 0x88, 0x01))
@@ -59,6 +67,8 @@ async def start_echonet_service():
     if 'fuel_cell' in enabled_devs:
         wifi_instances.append((0x02, 0x7C, 0x01))
 
+    wifi_instances.extend(floor_heater_instances)
+
     wifi_echonet_ctrl.register_instance(0x0E, 0xF0, 0x01, NodeProfileAdapter(wifi_instances))
     
     if 'smart_meter' in enabled_devs:
@@ -85,7 +95,8 @@ async def start_echonet_service():
             engine.distribution_board,
             engine.smart_meter,
             engine.water_heater,
-            engine.air_conditioner
+            engine.air_conditioner,
+            engine.floor_heater if floor_heater_enabled else None
         ))
 
     if 'instant_water_heater' in enabled_devs:
@@ -93,6 +104,9 @@ async def start_echonet_service():
 
     if 'fuel_cell' in enabled_devs:
         wifi_echonet_ctrl.register_instance(0x02, 0x7C, 0x01, FuelCellAdapter(engine.fuel_cell, engine.instant_water_heater))
+
+    for (group, code, inst), area in zip(floor_heater_instances, engine.floor_heater.areas):
+        wifi_echonet_ctrl.register_instance(group, code, inst, FloorHeaterAreaAdapter(area))
     
     # --- 2. Wi-SUN Controller Setup (Smart Meter) ---
     # Node Profile for Wi-SUN: Smart Meter(0288)
