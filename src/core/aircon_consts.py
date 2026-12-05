@@ -30,3 +30,6 @@ USER_JSON_AIRCON = [
 AIRCON_STATIC_PROPS: dict[int, bytes] = {}
 for item in USER_JSON_AIRCON:
     AIRCON_STATIC_PROPS[item['epc']] = bytes(item['edt'])
+
+# 1 ノードに置くエアコンの台数の上限 (0x013001〜0x013004)
+AIRCON_COUNT_MAX = 4

@@ -2,6 +2,7 @@ import time
 import logging
 from .models import SmartMeter, Solar, Battery, DeviceType, ElectricWaterHeater, V2H, AirConditioner, InstantWaterHeater, FuelCell, DistributionBoard, FloorHeater
 from .floor_heater_consts import FLOOR_HEATER_AREAS_MAX
+from .aircon_consts import AIRCON_COUNT_MAX
 from src.services.weather_service import weather_service
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ class SimulationEngine:
         self.water_heater = ElectricWaterHeater(device_id="wh_01")
         self.instant_water_heater = InstantWaterHeater(device_id="iwh_01")
         self.v2h = V2H(device_id="v2h_01")
-        self.air_conditioner = AirConditioner(device_id="ac_01")
+        # エアコンは 1〜4 台。1 台目 (air_conditioners[0]) は air_conditioner でも参照できる
+        self.air_conditioners: list[AirConditioner] = [AirConditioner(device_id="ac_01")]
+        self.resize_aircons(self.aircon_count())
         self.fuel_cell = FuelCell(device_id="fc_01")
         self.distribution_board = DistributionBoard(device_id="db_01")
         self.floor_heater = FloorHeater()
@@ -261,7 +264,7 @@ class SimulationEngine:
         p_v2h_discharge = self.v2h.current_discharge_w
 
         # Air Conditioner Load
-        p_ac = self.air_conditioner.instant_power_w
+        p_ac = self.aircon_instant_power_w
 
         # Floor Heater Load (全エリアの合計)。燃料電池・主幹の計算ではエアコンと同じ「その他の家電」に含める
         p_ac += self.floor_heater.instant_power_w
@@ -410,12 +413,11 @@ class SimulationEngine:
             # 太陽光・バッテリー放電を差し引いた後の正味販電量をV2Hが不足する
             bat = self.battery
             wh = self.water_heater
-            ac = self.air_conditioner
             p_solar = max(0.0, self.solar.instant_generation_power)
             p_bat_discharge = bat.instant_discharge_power if bat.is_discharging else 0.0
             p_bat_charge    = bat.instant_charge_power    if bat.is_charging    else 0.0
             p_wh            = wh.heating_power_w          if wh.is_heating       else 0.0
-            p_ac            = ac.instant_power_w + self.floor_heater.instant_power_w  # エアコン + 床暖房
+            p_ac            = self.aircon_instant_power_w + self.floor_heater.instant_power_w  # エアコン (全台) + 床暖房
 
             # V2Hがない場合のネット販電電力（正=買電）
             net_grid = (self.current_load_w + p_bat_charge + p_wh + p_ac) - (p_solar + p_bat_discharge)
@@ -440,9 +442,36 @@ class SimulationEngine:
         # 残容量クランプ
         v2h.remaining_capacity_wh = max(0.0, min(v2h.remaining_capacity_wh, v2h.battery_capacity_wh))
 
-    def _get_aircon_power(self) -> float:
-        """エアコンの現在の消費電力を返す"""
-        ac = self.air_conditioner
+    @property
+    def air_conditioner(self) -> AirConditioner:
+        """1 台目のエアコン (0x013001)"""
+        return self.air_conditioners[0]
+
+    @property
+    def aircon_instant_power_w(self) -> float:
+        """全台のエアコンの瞬時消費電力の合計 (W)"""
+        return sum(ac.instant_power_w for ac in self.air_conditioners)
+
+    @staticmethod
+    def aircon_count() -> int:
+        """設定のエアコンの台数 (1〜4)"""
+        try:
+            n = int(settings.echonet.ac_count)
+        except (TypeError, ValueError):
+            n = 1
+        return max(1, min(AIRCON_COUNT_MAX, n))
+
+    def resize_aircons(self, count: int):
+        """エアコンを count 台にそろえる。足す台は停止状態で作る (1 台目は残す)"""
+        count = max(1, count)
+        del self.air_conditioners[count:]
+        while len(self.air_conditioners) < count:
+            self.air_conditioners.append(
+                AirConditioner(device_id=f"ac_{len(self.air_conditioners) + 1:02d}", is_running=False))
+
+    def _get_aircon_power(self, ac: AirConditioner = None) -> float:
+        """エアコン 1 台の現在の消費電力を返す (省略時は 1 台目)"""
+        ac = ac or self.air_conditioner
         if not ac.is_running:
             return 0.0
         mode = ac.operation_mode
@@ -453,11 +482,11 @@ class SimulationEngine:
         return 0.0
 
     def _update_aircon(self, dt: float):
-        """エアコンの消費電力を更新し積算する"""
-        ac = self.air_conditioner
-        p = self._get_aircon_power()
-        ac.instant_power_w = p
-        ac.cumulative_power_wh += p * (dt / 3600.0)
+        """全台のエアコンの消費電力を更新し積算する"""
+        for ac in self.air_conditioners:
+            p = self._get_aircon_power(ac)
+            ac.instant_power_w = p
+            ac.cumulative_power_wh += p * (dt / 3600.0)
 
     @staticmethod
     def floor_heater_area_count() -> int:

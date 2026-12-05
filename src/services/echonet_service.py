@@ -56,7 +56,8 @@ async def start_echonet_service():
         wifi_instances.append((0x02, 0x7E, 0x01))
 
     if 'air_conditioner' in enabled_devs:
-        wifi_instances.append((0x01, 0x30, 0x01))
+        # エアコンは 1 台 = 1 instance (0x013001〜0x013004)
+        wifi_instances.extend((0x01, 0x30, i + 1) for i in range(len(engine.air_conditioners)))
 
     if 'distribution_board' in enabled_devs:
         wifi_instances.append((0x02, 0x87, 0x01))
@@ -88,14 +89,15 @@ async def start_echonet_service():
         wifi_echonet_ctrl.register_instance(0x02, 0x7E, 0x01, V2HAdapter(engine.v2h))
 
     if 'air_conditioner' in enabled_devs:
-        wifi_echonet_ctrl.register_instance(0x01, 0x30, 0x01, AirConditionerAdapter(engine.air_conditioner))
+        for i, ac in enumerate(engine.air_conditioners):
+            wifi_echonet_ctrl.register_instance(0x01, 0x30, i + 1, AirConditionerAdapter(ac, i))
 
     if 'distribution_board' in enabled_devs:
         wifi_echonet_ctrl.register_instance(0x02, 0x87, 0x01, DistributionBoardAdapter(
             engine.distribution_board,
             engine.smart_meter,
             engine.water_heater,
-            engine.air_conditioner,
+            engine.air_conditioners,  # CH2 は全台の合計
             engine.floor_heater if floor_heater_enabled else None
         ))
 

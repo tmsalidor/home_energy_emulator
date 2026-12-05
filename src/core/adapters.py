@@ -686,12 +686,26 @@ class InstantWaterHeaterAdapter(BaseAdapter):
         return super().set_property(epc, data)
 
 
-class AirConditionerAdapter(BaseAdapter):
-    """家庭用エアコン (0x0130) アダプター"""
+def aircon_identifier(index: int) -> str:
+    """index 台目 (0 始まり) のエアコンの識別番号 (0x83)。
+    1 台目は設定の ac_id のまま、2 台目以降は末尾を index だけ足した値"""
+    base = settings.echonet.ac_id
+    if index <= 0:
+        return base
+    try:
+        width = len(base)
+        return format((int(base, 16) + index) % (1 << (4 * width)), f"0{width}X")
+    except ValueError:
+        return base
 
-    def __init__(self, device: AirConditioner):
+
+class AirConditionerAdapter(BaseAdapter):
+    """家庭用エアコン (0x0130) アダプター。1 台 = 1 instance (0x013001〜)"""
+
+    def __init__(self, device: AirConditioner, index: int = 0):
         super().__init__(settings.echonet.ac_id)
         self.device = device
+        self.index = index
 
     def _get_supported_epcs(self) -> list[int]:
         base = super()._get_supported_epcs()
@@ -703,7 +717,11 @@ class AirConditionerAdapter(BaseAdapter):
         d = self.device
 
         # Settings 優先プロパティ (0x8A: Maker Code, 0x83: Identification Number)
-        if epc in (0x8A, 0x83):
+        if epc == 0x83:
+            # 設定画面で ac_id を変えたら次の Get から反映されるよう、毎回設定から作る
+            self._config_id = aircon_identifier(self.index)
+            return super().get_property(epc)
+        if epc == 0x8A:
             return super().get_property(epc)
 
         # 動的プロパティ
@@ -906,7 +924,7 @@ class DistributionBoardAdapter(BaseAdapter):
 
     主幹: スマートメーター (売電/買電)
     CH1: エコキュート (電気温水器)
-    CH2: エアコン
+    CH2: エアコン (全台の合計)
     CH3: その他負荷 (シナリオの load_w)
     CH4: 床暖房 (全エリアの合計)
     CH5-CH8: 未使用 (ゼロ)
@@ -915,13 +933,19 @@ class DistributionBoardAdapter(BaseAdapter):
     def __init__(self, device: DistributionBoard,
                  smart_meter: SmartMeter = None,
                  water_heater: ElectricWaterHeater = None,
-                 air_conditioner: AirConditioner = None,
+                 air_conditioner: "AirConditioner | list[AirConditioner]" = None,
                  floor_heater: FloorHeater = None):
         super().__init__(settings.echonet.distribution_board_id)
         self.device = device
         self.smart_meter = smart_meter
         self.water_heater = water_heater
-        self.air_conditioner = air_conditioner
+        # エアコンは 1 台でもリスト (全台) でも受ける。CH2 には合計を出す
+        if air_conditioner is None:
+            self.air_conditioners = []
+        elif isinstance(air_conditioner, AirConditioner):
+            self.air_conditioners = [air_conditioner]
+        else:
+            self.air_conditioners = air_conditioner  # engine のリストをそのまま参照 (台数の変更も反映)
         self.floor_heater = floor_heater
 
     def _get_supported_epcs(self) -> list[int]:
@@ -938,10 +962,8 @@ class DistributionBoardAdapter(BaseAdapter):
         return 0
 
     def _get_ac_cumulative_unit(self) -> int:
-        """エアコンの積算消費電力量を 0.01kWh 単位に変換 (Wh -> 0.01kWh = ÷10)"""
-        if self.air_conditioner:
-            return int(self.air_conditioner.cumulative_power_wh / 10.0)
-        return 0
+        """エアコン (全台) の積算消費電力量を 0.01kWh 単位に変換 (Wh -> 0.01kWh = ÷10)"""
+        return int(sum(ac.cumulative_power_wh for ac in self.air_conditioners) / 10.0)
 
     def _get_wh_instant_power(self) -> int:
         """エコキュートの瞬時消費電力 (W)"""
@@ -950,10 +972,8 @@ class DistributionBoardAdapter(BaseAdapter):
         return 0
 
     def _get_ac_instant_power(self) -> int:
-        """エアコンの瞬時消費電力 (W)"""
-        if self.air_conditioner:
-            return int(self.air_conditioner.instant_power_w)
-        return 0
+        """エアコン (全台) の瞬時消費電力 (W)"""
+        return int(sum(ac.instant_power_w for ac in self.air_conditioners))
 
     def _get_fh_cumulative_unit(self) -> int:
         """床暖房の積算消費電力量を 0.01kWh 単位に変換 (Wh -> 0.01kWh = ÷10)"""
