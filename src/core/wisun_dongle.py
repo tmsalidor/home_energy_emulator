@@ -165,6 +165,9 @@ def build_sendto_header(profile: DongleProfile, ip: str, port: int, data_len: in
 
 
 # --- デバイスパスの探索 ---------------------------------------------------
+# 同時に使う Wi-SUN ドングルの上限
+WISUN_DONGLE_MAX = 4
+
 _CANDIDATE_PATTERNS = (
     "/dev/serial/by-id/*",
     "/dev/ttyUSB*",
@@ -200,3 +203,20 @@ def resolve_device_path(configured: str) -> tuple[str, Optional[str]]:
         return candidates[0], (f"{configured} が見つからないため {candidates[0]} を使います "
                                f"(候補: {', '.join(candidates)})")
     return configured, None
+
+
+def find_extra_device_paths(primary: str, limit: int) -> list[str]:
+    """primary 以外のシリアルポートの候補を limit 個まで返す (同じ実体のパスは 1 つにまとめる)"""
+    if limit <= 0:
+        return []
+    exclude = {os.path.realpath(primary)} if primary else set()
+    found: list[str] = []
+    for path in find_serial_candidates():
+        real = os.path.realpath(path)
+        if real in exclude:
+            continue
+        exclude.add(real)
+        found.append(path)
+        if len(found) >= limit:
+            break
+    return found

@@ -17,6 +17,11 @@ def _deep_update(d: dict, u: dict) -> dict:
 class SystemSettings(BaseModel):
     log_level: str = "INFO"
 
+class BRouteCredential(BaseModel):
+    """2 本目以降の Wi-SUN ドングルの B ルート認証 ID・パスワード。空なら 1 本目と同じ"""
+    id: str = ""
+    password: str = ""
+
 class CommunicationSettings(BaseModel):
     wi_sun_device: str = "/dev/ttyUSB0"  # 見つからないときは /dev/serial/by-id, ttyUSB*, ttyACM* から探す
     # Wi-SUN ドングルの種類: auto (自動判別) / skstack_a1 (TESSERA, BP35A1) / bp35c0 (RS-WSUHA-P)
@@ -26,6 +31,11 @@ class CommunicationSettings(BaseModel):
     b_route_id: str = "00112233445566778899AABBCCDDEEFF"
     b_route_password: str = "0123456789AB"
     wi_sun_channel: Optional[str] = None # Auto or specific channel
+    # wi_sun_device (1 本目) 以外につながっている Wi-SUN ドングルも使う (最大 4 本)。
+    # ドングル 1 本 = スマートメーター 1 台 (別ノード)。計測値はどれも同じ
+    wi_sun_use_all_dongles: bool = True
+    # 2 本目・3 本目・4 本目の B ルート認証。足りない分・空の項目は 1 本目と同じ
+    b_route_extra: list[BRouteCredential] = []
 
 class EchonetSettings(BaseModel):
     # Common

@@ -76,8 +76,9 @@ class BaseAdapter(EchonetObjectInterface):
         return False
 
 class NodeProfileAdapter(BaseAdapter):
-    def __init__(self, instances: list[tuple[int, int, int]] = None):
-        super().__init__(settings.echonet.node_profile_id)
+    def __init__(self, instances: list[tuple[int, int, int]] = None, config_id: str = None):
+        # config_id を省略すると設定の node_profile_id
+        super().__init__(config_id or settings.echonet.node_profile_id)
         if instances is None:
             # Default: Solar and Battery (for backward compatibility or default wifi)
             # Solar (02, 79, 01), Battery (02, 7D, 01)
@@ -109,9 +110,15 @@ class NodeProfileAdapter(BaseAdapter):
         return bytes(data)
 
 class SmartMeterAdapter(BaseAdapter):
-    def __init__(self, device: SmartMeter):
+    """低圧スマート電力量メータ (0x0288) アダプター。
+
+    index は Wi-SUN ドングルの番号 (0 始まり)。ドングルごとに別のメーターとして動くが、
+    計測値はどれも同じ (家全体の値) で、識別番号 (0x83) だけ smart_meter_identifier(index) で変わる。
+    """
+    def __init__(self, device: SmartMeter, index: int = 0):
         super().__init__(settings.echonet.smart_meter_id)
         self.device = device
+        self.index = index
 
     def _get_supported_epcs(self) -> list[int]:
         base = super()._get_supported_epcs()
@@ -141,7 +148,11 @@ class SmartMeterAdapter(BaseAdapter):
         # 2. Static Properties from User Data (Priority: User JSON)
         # Includes ID(83), Unit(E1), Digits(D7), etc.
         # FIX: Force use of settings for Maker Code (0x8A) and ID (0x83) even if present in static props
-        if epc == 0x8A or epc == 0x83:
+        if epc == 0x83:
+            # 設定の変更を次の Get から反映する
+            self._config_id = smart_meter_identifier(self.index)
+            return super().get_property(epc)
+        if epc == 0x8A:
             return super().get_property(epc)
 
         if epc in SMART_METER_STATIC_PROPS:
@@ -686,10 +697,8 @@ class InstantWaterHeaterAdapter(BaseAdapter):
         return super().set_property(epc, data)
 
 
-def aircon_identifier(index: int) -> str:
-    """index 台目 (0 始まり) のエアコンの識別番号 (0x83)。
-    1 台目は設定の ac_id のまま、2 台目以降は末尾を index だけ足した値"""
-    base = settings.echonet.ac_id
+def offset_identifier(base: str, index: int) -> str:
+    """識別番号 (0x83) の 16 進文字列 base の末尾に index を足した値。index が 0 以下なら base のまま"""
     if index <= 0:
         return base
     try:
@@ -697,6 +706,18 @@ def aircon_identifier(index: int) -> str:
         return format((int(base, 16) + index) % (1 << (4 * width)), f"0{width}X")
     except ValueError:
         return base
+
+
+def aircon_identifier(index: int) -> str:
+    """index 台目 (0 始まり) のエアコンの識別番号 (0x83)。
+    1 台目は設定の ac_id のまま、2 台目以降は末尾を index だけ足した値"""
+    return offset_identifier(settings.echonet.ac_id, index)
+
+
+def smart_meter_identifier(index: int) -> str:
+    """index 本目 (0 始まり) の Wi-SUN ドングルのスマートメーターの識別番号 (0x83)。
+    1 本目は設定の smart_meter_id のまま、2 本目以降は末尾を index だけ足した値"""
+    return offset_identifier(settings.echonet.smart_meter_id, index)
 
 
 class AirConditionerAdapter(BaseAdapter):

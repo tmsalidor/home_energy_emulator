@@ -4,10 +4,11 @@ import re
 from typing import Optional, Callable
 import serial_asyncio
 from src.config.settings import settings
-from src.core.echonet import wisun_echonet_ctrl
+from src.core.echonet import EchonetController, wisun_echonet_ctrl
 from src.core.wisun_dongle import (
     DongleProfile, SKSTACK_A1, BP35C0, profile_by_name, guess_profile,
     parse_erxudp, parse_event, build_sendto_header, resolve_device_path,
+    find_extra_device_paths, WISUN_DONGLE_MAX,
 )
 
 logger = logging.getLogger("uvicorn")
@@ -17,9 +18,10 @@ _LINE_SPLIT = re.compile(rb"\r\n|\r|\n")
 
 
 class SerialInterface:
-    def __init__(self, device_path: str, baudrate: int = 115200):
+    def __init__(self, device_path: str, baudrate: int = 115200, tag: str = ""):
         self.device_path = device_path
         self.baudrate = baudrate
+        self.tag = tag  # ログの頭に付ける (2 本目以降のドングルを見分ける)
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
 
@@ -38,7 +40,12 @@ class SerialInterface:
         if not self.writer: return
         self.writer.write((line + "\r\n").encode('utf-8'))
         await self.writer.drain()
-        logger.info(f"TX: {line}")
+        logger.info(f"{self.tag}TX: {line}")
+
+    def close(self):
+        if self.writer:
+            self.writer.close()
+        self.reader = self.writer = None
 
     async def write_bytes(self, data: bytes):
         if not self.writer: return
@@ -62,7 +69,7 @@ class SerialInterface:
                 for raw in pieces:
                     line = raw.decode('utf-8', errors='replace').strip()
                     if line:
-                        logger.info(f"RX: {line}")
+                        logger.info(f"{self.tag}RX: {line}")
                         callback(line)
             except Exception as e:
                 logger.error(f"Serial read error: {e}")
@@ -77,7 +84,17 @@ class _PendingCommand:
 
 
 class WiSunManager:
-    def __init__(self):
+    """Wi-SUN ドングル 1 本を受け持つ。ドングル 1 本 = B ルートのスマートメーター 1 台。
+
+    index は 0 始まりのドングルの番号。index 0 は設定の wi_sun_device / b_route_id / b_route_password を、
+    2 本目以降は start_wisun_dongles() が見つけたポートと b_route_extra を使う。
+    controller はこのドングルで受けた ECHONET Lite を処理する (ドングルごとに別ノード)。
+    """
+    def __init__(self, index: int = 0, device_path: Optional[str] = None,
+                 controller: Optional[EchonetController] = None):
+        self.index = index
+        self.device_path = device_path
+        self.controller = controller if controller is not None else wisun_echonet_ctrl
         self.serial: Optional[SerialInterface] = None
         self.is_running = False
         self.scan_active = False
@@ -91,28 +108,61 @@ class WiSunManager:
         self.device_info: dict[str, str] = {}
 
     @property
+    def tag(self) -> str:
+        return f"[Wi-SUN#{self.index + 1}] " if self.index else ""
+
+    @property
     def status_text(self) -> str:
         if not self.is_running:
             return "未接続"
         state = "固定" if self.profile_forced else ("確定" if self.profile_confirmed else "推定")
         return f"{self.profile.label} [{state}] ({self.profile_reason})"
 
+    @property
+    def b_route_credential(self) -> tuple[str, str]:
+        """このドングルの (B ルート認証 ID, パスワード)。2 本目以降で空の項目は 1 本目と同じ"""
+        comm = settings.communication
+        rbid, pwd = comm.b_route_id, comm.b_route_password
+        k = self.index - 1
+        if 0 <= k < len(comm.b_route_extra):
+            extra = comm.b_route_extra[k]
+            rbid = extra.id or rbid
+            pwd = extra.password or pwd
+        return rbid, pwd
+
     async def start(self):
-        logger.info("WiSunManager.start() called")
+        logger.info(f"{self.tag}WiSunManager.start() called")
         try:
-            path, note = resolve_device_path(settings.communication.wi_sun_device)
-            if note:
-                logger.info(note)
-            self.serial = SerialInterface(path)
+            path = self.device_path
+            if path is None:
+                path, note = resolve_device_path(settings.communication.wi_sun_device)
+                if note:
+                    logger.info(note)
+                self.device_path = path
+            self.serial = SerialInterface(path, tag=self.tag)
             await self.serial.connect()
             self.is_running = True
 
             asyncio.create_task(self.serial.read_line_forever(self._handle_serial_line))
 
+            if self.index and not await self._looks_like_dongle():
+                # 自動で見つけたポートが Wi-SUN ドングルでなければ何も送らずに手を離す
+                logger.info(f"{self.tag}{path} は Wi-SUN ドングルの返答がないため使いません")
+                self.is_running = False
+                self.serial.close()
+                return
+
             await self._initialize_stack()
 
         except Exception as e:
-            logger.warning(f"Wi-SUN Dongle not found or failed to connect. Wi-SUN features will be disabled. Error: {e}")
+            logger.warning(f"{self.tag}Wi-SUN Dongle not found or failed to connect. Wi-SUN features will be disabled. Error: {e}")
+
+    async def _looks_like_dongle(self) -> bool:
+        """リセットする前に SKVER を送り、EVER が返るか確かめる (他の USB シリアル機器を壊さないため)"""
+        for _ in range(2):
+            if await self._query("SKVER", "EVER"):
+                return True
+        return False
 
     async def _send_command(self, cmd: str, timeout: float = 2.0,
                             collect_prefix: Optional[str] = None) -> tuple[Optional[str], list[str]]:
@@ -199,13 +249,12 @@ class WiSunManager:
             return
 
         # 2. Set Password
-        pwd = settings.communication.b_route_password
+        rbid, pwd = self.b_route_credential
         if not await self._send_command_wait_ok(f"SKSETPWD C {pwd}"):
             logger.error("Failed to set password")
             return
 
         # 3. Set RBID
-        rbid = settings.communication.b_route_id
         if not await self._send_command_wait_ok(f"SKSETRBID {rbid}"):
             logger.error("Failed to set RBID")
             return
@@ -284,7 +333,7 @@ class WiSunManager:
             data_bytes = bytes.fromhex(pkt.data_hex)
             logger.info(f"Received ECHONET packet from {pkt.sender}")
 
-            response_bytes = wisun_echonet_ctrl.handle_packet(data_bytes, (pkt.sender, 3610))
+            response_bytes = self.controller.handle_packet(data_bytes, (pkt.sender, 3610))
             if response_bytes:
                 asyncio.create_task(self._send_udp(pkt.sender, 3610, response_bytes))
 
@@ -298,5 +347,32 @@ class WiSunManager:
         await self.serial.write_bytes(header + data)
         logger.info(f"TX UDP | {header.decode('ascii').strip()} Data:{data.hex().upper()}")
 
-# Global Instance
+# 1 本目のドングル (設定の wi_sun_device)。wisun_echonet_ctrl を使う
 wisun_manager = WiSunManager()
+# 使っているドングル全部 (1 本目を含む)。start_wisun_dongles() で 2 本目以降を足す
+wisun_managers: list[WiSunManager] = [wisun_manager]
+
+
+async def start_wisun_dongles(setup_controller: Callable[[EchonetController, int], None]):
+    """1 本目と、設定で許していればつながっている他のドングルを起動する。
+
+    setup_controller(controller, index) で、ドングルごとのノード (ノードプロファイルとスマートメーター) を登録する。
+    1 本目は起動前に登録済みの wisun_echonet_ctrl を使う。
+    """
+    path, note = resolve_device_path(settings.communication.wi_sun_device)
+    if note:
+        logger.info(note)
+    wisun_manager.device_path = path
+    del wisun_managers[1:]
+
+    extras: list[str] = []
+    if settings.communication.wi_sun_use_all_dongles:
+        extras = find_extra_device_paths(path, WISUN_DONGLE_MAX - 1)
+    for i, extra_path in enumerate(extras, start=1):
+        ctrl = EchonetController()
+        setup_controller(ctrl, i)
+        wisun_managers.append(WiSunManager(index=i, device_path=extra_path, controller=ctrl))
+    if extras:
+        logger.info(f"Wi-SUN: 1 本目 {path} のほかに {len(extras)} 個のポートを試します: {', '.join(extras)}")
+
+    await asyncio.gather(*(m.start() for m in wisun_managers))
