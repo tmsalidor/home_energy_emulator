@@ -4,8 +4,9 @@ import socket
 import struct
 from src.config.settings import settings
 from src.core.echonet import wifi_echonet_ctrl, wisun_echonet_ctrl
-from src.core.adapters import SolarAdapter, BatteryAdapter, NodeProfileAdapter, SmartMeterAdapter, ElectricWaterHeaterAdapter, V2HAdapter, AirConditionerAdapter, InstantWaterHeaterAdapter, FuelCellAdapter, DistributionBoardAdapter, FloorHeaterAreaAdapter
-from src.core.wisun import wisun_manager
+from src.core.adapters import SolarAdapter, BatteryAdapter, NodeProfileAdapter, SmartMeterAdapter, ElectricWaterHeaterAdapter, V2HAdapter, AirConditionerAdapter, InstantWaterHeaterAdapter, FuelCellAdapter, DistributionBoardAdapter, FloorHeaterAreaAdapter, offset_identifier
+from src.core.echonet import EchonetController
+from src.core.wisun import start_wisun_dongles
 from src.core.engine import engine
 
 logger = logging.getLogger("uvicorn")
@@ -21,6 +22,18 @@ class EchonetProtocol(asyncio.DatagramProtocol):
         res = wifi_echonet_ctrl.handle_packet(data, addr)
         if res:
             self.transport.sendto(res, addr)
+
+def setup_wisun_controller(ctrl: EchonetController, index: int):
+    """index 本目 (0 始まり) の Wi-SUN ドングルのノードを登録する。
+
+    どのドングルもノードプロファイルとスマートメーター 0x028801 を 1 つずつ持つ別ノード。
+    計測値は共通の engine.smart_meter、識別番号 (0x83) はノード・メーターとも末尾に index を足した値。
+    """
+    instances = [(0x02, 0x88, 0x01)]
+    node_id = offset_identifier(settings.echonet.node_profile_id, index)
+    ctrl.register_instance(0x0E, 0xF0, 0x01, NodeProfileAdapter(instances, config_id=node_id))
+    ctrl.register_instance(0x02, 0x88, 0x01, SmartMeterAdapter(engine.smart_meter, index))
+
 
 async def start_echonet_service():
     # --- 1. Wi-Fi Controller Setup (Solar + Battery) ---
@@ -112,11 +125,8 @@ async def start_echonet_service():
     
     # --- 2. Wi-SUN Controller Setup (Smart Meter) ---
     # Node Profile for Wi-SUN: Smart Meter(0288)
-    wisun_instances = [(0x02, 0x88, 0x01)]
-    wisun_echonet_ctrl.register_instance(0x0E, 0xF0, 0x01, NodeProfileAdapter(wisun_instances))
-    
-    # Smart Meter: Class Group 0x02, Class Code 0x88, Instance 0x01
-    wisun_echonet_ctrl.register_instance(0x02, 0x88, 0x01, SmartMeterAdapter(engine.smart_meter))
+    # 1 本目のドングルのノード。2 本目以降は start_wisun_dongles() がドングルを見つけてから登録する
+    setup_wisun_controller(wisun_echonet_ctrl, 0)
 
     
     # --- 3. Start UDP Server (Wi-Fi) with Multicast Support ---
@@ -175,4 +185,5 @@ async def start_echonet_service():
         logger.error(f"Failed to start UDP server: {e}")
 
     # 4. Start Wi-SUN Manager (B-Route)
-    asyncio.create_task(wisun_manager.start())
+    # ドングル 1 本 = スマートメーター 1 台。wi_sun_use_all_dongles なら他のドングルも使う
+    asyncio.create_task(start_wisun_dongles(setup_wisun_controller))
