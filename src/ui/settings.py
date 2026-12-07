@@ -1,6 +1,7 @@
 from nicegui import ui
 from src.config.settings import settings
-from src.core.wisun_dongle import DONGLE_CHOICES
+from src.core.wisun_dongle import DONGLE_CHOICES, WISUN_DONGLE_MAX
+from src.config.settings import BRouteCredential
 from src.core.floor_heater_consts import FLOOR_HEATER_VARIANTS, FLOOR_HEATER_AREAS_MAX, FLOOR_HEATER_LEVEL_MAX
 from src.core.aircon_consts import AIRCON_COUNT_MAX
 import os
@@ -28,9 +29,29 @@ def render():
                                           value=settings.communication.wi_sun_dongle
                                           if settings.communication.wi_sun_dongle in DONGLE_CHOICES else 'auto'
                                           ).classes('w-full')
-                from src.core.wisun import wisun_manager
-                ui.label().classes('text-xs text-gray-500 mt-1').bind_text_from(
-                    wisun_manager, 'status_text', backward=lambda t: f'検出したドングル: {t}')
+                from src.core.wisun import wisun_managers
+
+                def dongle_status_lines() -> str:
+                    if len(wisun_managers) <= 1:
+                        return f'検出したドングル: {wisun_managers[0].status_text}'
+                    return '\n'.join(f'#{m.index + 1} {m.device_path}: {m.status_text}' for m in wisun_managers)
+
+                dongle_status = ui.label(dongle_status_lines()).classes('text-xs text-gray-500 mt-1 whitespace-pre-line')
+                ui.timer(2.0, lambda: dongle_status.set_text(dongle_status_lines()))
+
+                use_all_chk = ui.checkbox(f'つながっている他のドングルも使う (最大 {WISUN_DONGLE_MAX} 本)',
+                                          value=settings.communication.wi_sun_use_all_dongles).classes('w-full mt-2')
+                ui.label('ドングル 1 本 = スマートメーター 1 台。0x83 は 2 本目以降ノード・メーターとも末尾 +1, +2, ...、'
+                         '計測値はどれも同じ').classes('text-xs text-gray-500')
+                extra_inputs = []
+                with ui.expansion('2 本目以降の B ルート認証 (空なら 1 本目と同じ)').classes('w-full'):
+                    extras = settings.communication.b_route_extra
+                    for n in range(2, WISUN_DONGLE_MAX + 1):
+                        cur = extras[n - 2] if n - 2 < len(extras) else BRouteCredential()
+                        e_id = ui.input(f'#{n} B-Route ID', value=cur.id, placeholder='空 = 1 本目と同じ').classes('w-full')
+                        e_pwd = ui.input(f'#{n} B-Route Password', value=cur.password,
+                                         placeholder='空 = 1 本目と同じ').classes('w-full')
+                        extra_inputs.append((e_id, e_pwd))
 
             # 1.5 Wi-Fi Settings Card (New)
             with ui.card().classes('w-96 p-4'):
@@ -215,6 +236,12 @@ def render():
             settings.communication.b_route_id = id_input.value
             settings.communication.b_route_password = pwd_input.value
             settings.communication.wi_sun_dongle = dongle_select.value or 'auto'
+            settings.communication.wi_sun_use_all_dongles = bool(use_all_chk.value)
+            extra_creds = [BRouteCredential(id=(e_id.value or '').strip(), password=(e_pwd.value or '').strip())
+                           for e_id, e_pwd in extra_inputs]
+            while extra_creds and not (extra_creds[-1].id or extra_creds[-1].password):
+                extra_creds.pop()  # 後ろの空の行は保存しない
+            settings.communication.b_route_extra = extra_creds
 
             # Save Wi-Fi Devices
             new_wifi_devs = []

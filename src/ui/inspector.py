@@ -82,7 +82,13 @@ def render():
                                 ).classes('w-full')
 
             render_controller("Wi-Fi (UDP port 3610)", wifi_echonet_ctrl)
-            render_controller("Wi-SUN (B-Route Serial)", wisun_echonet_ctrl)
+            from src.core.wisun import wisun_managers
+            if len(wisun_managers) <= 1:
+                render_controller("Wi-SUN (B-Route Serial)", wisun_echonet_ctrl)
+            else:
+                for m in wisun_managers:
+                    if m.index == 0 or m.is_running:
+                        render_controller(f"Wi-SUN #{m.index + 1} (B-Route Serial {m.device_path})", m.controller)
 
         with inspector_actions:
             ui.button('Refresh Properties', on_click=refresh_inspector, icon='refresh')
